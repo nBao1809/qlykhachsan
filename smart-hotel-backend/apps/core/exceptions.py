@@ -33,7 +33,7 @@ def custom_exception_handler(exc, context):
     else:
         data = {
             'code': 'VALIDATION_ERROR',
-            'message': 'Dữ liệu không hợp lệ',
+            'message': 'Dữ liệu không đúng!Vui lòng kiểm tra lại',
             'details': response.data,
         }
 

@@ -7,6 +7,7 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.views import TokenRefreshView
 
 from apps.accounts.permissions import CanManageStaff
+from apps.core.permissions import IsManager, IsManagerOrReceptionist
 from apps.accounts.schema_docs import (
     AvatarResponseSerializer,
     LoginResponseSerializer,
@@ -31,7 +32,6 @@ from apps.accounts.serializers import (
 from apps.accounts.services.auth_service import AuthService
 from apps.accounts.services.staff_service import StaffService
 from apps.accounts.models import StaffProfile, User
-from apps.core.permissions import IsManager
 from apps.core.schema import PARAM_PAGE, PARAM_PAGE_SIZE, PARAM_SEARCH, TAG_AUTH, TAG_CUSTOMERS, TAG_STAFF
 
 
@@ -361,7 +361,7 @@ class StaffDetailView(APIView):
     ),
 )
 class CustomerListView(APIView):
-    permission_classes = [CanManageStaff]
+    permission_classes = [IsManagerOrReceptionist]
 
     def get(self, request):
         qs = User.objects.filter(role='customer', is_active=True)
@@ -388,7 +388,7 @@ class CustomerListView(APIView):
     get=extend_schema(tags=[TAG_CUSTOMERS], summary='Chi tiết khách hàng', responses={200: UserSerializer}),
 )
 class CustomerDetailView(APIView):
-    permission_classes = [CanManageStaff]
+    permission_classes = [IsManagerOrReceptionist]
 
     def get(self, request, pk):
         user = User.objects.filter(pk=pk, role='customer').first()
