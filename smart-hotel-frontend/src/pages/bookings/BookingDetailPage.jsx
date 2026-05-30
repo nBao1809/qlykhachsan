@@ -24,7 +24,7 @@ import { StatusBadge } from '../../components/ui/StatusBadge'
 import { Tabs } from '../../components/ui/Tabs'
 import { getErrorMessage } from '../../hooks/useAsync'
 import { formatDate, formatDateTime, formatMoney } from '../../utils/format'
-import { BOOKING_STATUS, PAYMENT_METHOD, PAYMENT_STATUS, SERVICE_ORDER_STATUS } from '../../utils/status'
+import { BOOKING_PAYMENT_STATUS, BOOKING_STATUS, PAYMENT_METHOD, PAYMENT_STATUS, SERVICE_ORDER_STATUS } from '../../utils/status'
 import { hasRole } from '../../utils/roles'
 import { useAuth } from '../../contexts/AuthContext'
 
@@ -55,7 +55,14 @@ export function BookingDetailPage() {
   const [serviceOpen, setServiceOpen] = useState(false)
   const [services, setServices] = useState([])
   const [paymentForm, setPaymentForm] = useState({ amount: '', method: 'cash' })
-  const [serviceForm, setServiceForm] = useState({ service_id: '', quantity: 1 })
+  const [serviceMode, setServiceMode] = useState('catalog')
+  const [serviceForm, setServiceForm] = useState({
+    service_id: '',
+    quantity: 1,
+    description: '',
+    unit_price: '',
+  })
+  const isStaff = hasRole(user, ['manager', 'receptionist'])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -71,7 +78,8 @@ export function BookingDetailPage() {
       setPayments(p.items || p)
       setOrders(Array.isArray(o) ? o : [])
       setHistory(Array.isArray(h) ? h : [])
-      setPaymentForm((prev) => ({ ...prev, amount: String(b.total_amount || '') }))
+      const remaining = b.remaining_balance ?? Math.max(Number(b.total_amount || 0) - Number(b.paid_amount || 0), 0)
+      setPaymentForm((prev) => ({ ...prev, amount: String(remaining || b.total_amount || '') }))
     } catch (err) {
       setError(getErrorMessage(err))
     } finally {
@@ -120,9 +128,19 @@ export function BookingDetailPage() {
     e.preventDefault()
     setActionError('')
     try {
+      let item
+      if (serviceMode === 'manual') {
+        item = {
+          description: serviceForm.description.trim(),
+          unit_price: serviceForm.unit_price,
+          quantity: Number(serviceForm.quantity),
+        }
+      } else {
+        item = { service_id: serviceForm.service_id, quantity: Number(serviceForm.quantity) }
+      }
       await createServiceOrder({
         booking_id: id,
-        items: [{ service_id: serviceForm.service_id, quantity: Number(serviceForm.quantity) }],
+        items: [item],
       })
       setServiceOpen(false)
       await load()
@@ -143,9 +161,11 @@ export function BookingDetailPage() {
 
   useEffect(() => {
     if (serviceOpen) {
-      fetchServices({ is_active: true }).then(setServices).catch(() => {})
+      const params = { is_active: true }
+      if (isStaff) params.include_staff_only = true
+      fetchServices(params).then(setServices).catch(() => {})
     }
-  }, [serviceOpen])
+  }, [serviceOpen, isStaff])
 
   if (loading) {
     return (
@@ -259,6 +279,12 @@ export function BookingDetailPage() {
                 <InfoRow label="Số đêm" value={booking.nights} />
                 <InfoRow label="Người lớn / Trẻ em" value={`${booking.adults} / ${booking.children}`} />
                 <InfoRow label="Tổng tiền" value={formatMoney(booking.total_amount)} bold />
+                <InfoRow label="Đã thanh toán" value={formatMoney(booking.paid_amount || 0)} />
+                <InfoRow label="Còn nợ" value={formatMoney(booking.remaining_balance ?? 0)} bold />
+                <div className="flex items-center justify-between py-2.5">
+                  <span className="text-sm text-slate-500">Trạng thái thanh toán</span>
+                  <StatusBadge map={BOOKING_PAYMENT_STATUS} value={booking.payment_status || 'unpaid'} dot />
+                </div>
               </div>
             </Card>
             <Card title="Phòng đã đặt">
@@ -388,12 +414,56 @@ export function BookingDetailPage() {
 
       <Modal open={serviceOpen} onClose={() => setServiceOpen(false)} title="Thêm dịch vụ">
         <form className="space-y-4" onSubmit={handleServiceOrder}>
-          <Select label="Dịch vụ" value={serviceForm.service_id} onChange={(e) => setServiceForm({ ...serviceForm, service_id: e.target.value })} required>
-            <option value="">Chọn dịch vụ</option>
-            {services.map((s) => (
-              <option key={s.id} value={s.id}>{s.name} — {formatMoney(s.price)}</option>
-            ))}
-          </Select>
+          {isStaff && (
+            <div className="flex gap-2 rounded-lg bg-slate-100 p-1">
+              <button
+                type="button"
+                className={`flex-1 rounded-md px-3 py-1.5 text-sm ${serviceMode === 'catalog' ? 'bg-white font-medium shadow-sm' : 'text-slate-600'}`}
+                onClick={() => setServiceMode('catalog')}
+              >
+                Chọn từ danh mục
+              </button>
+              <button
+                type="button"
+                className={`flex-1 rounded-md px-3 py-1.5 text-sm ${serviceMode === 'manual' ? 'bg-white font-medium shadow-sm' : 'text-slate-600'}`}
+                onClick={() => setServiceMode('manual')}
+              >
+                Nhập thủ công
+              </button>
+            </div>
+          )}
+          {serviceMode === 'manual' && isStaff ? (
+            <>
+              <Input
+                label="Mô tả (tiền cọc, minibar, hư hỏng…)"
+                value={serviceForm.description}
+                onChange={(e) => setServiceForm({ ...serviceForm, description: e.target.value })}
+                required
+              />
+              <Input
+                label="Đơn giá (VND)"
+                type="number"
+                min="0"
+                value={serviceForm.unit_price}
+                onChange={(e) => setServiceForm({ ...serviceForm, unit_price: e.target.value })}
+                required
+              />
+            </>
+          ) : (
+            <Select
+              label="Dịch vụ"
+              value={serviceForm.service_id}
+              onChange={(e) => setServiceForm({ ...serviceForm, service_id: e.target.value })}
+              required
+            >
+              <option value="">Chọn dịch vụ</option>
+              {services.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}{s.is_staff_only ? ' (nội bộ)' : ''} — {formatMoney(s.price)}
+                </option>
+              ))}
+            </Select>
+          )}
           <Input label="Số lượng" type="number" min="1" value={serviceForm.quantity} onChange={(e) => setServiceForm({ ...serviceForm, quantity: e.target.value })} />
           <div className="flex justify-end gap-3 pt-2">
             <Button type="button" variant="secondary" onClick={() => setServiceOpen(false)}>Hủy</Button>

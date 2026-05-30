@@ -1,14 +1,28 @@
+"""
+VNPay payment URL & signature (HMAC-SHA512).
+
+Chuẩn VNPay/PHP:
+- sort key alphabet
+- sign_data = key1=urlencode(val1)&key2=urlencode(val2)...  (key KHÔNG encode)
+- hash = hmac_sha512(sign_data, secret)  -> hex lowercase
+- URL query = sign_data + '&vnp_SecureHash=' + hash
+"""
 import hashlib
 import hmac
+import logging
+import secrets
 import unicodedata
 from decimal import Decimal
 from datetime import timedelta
-from urllib.parse import quote_plus, urlencode
+from urllib.parse import parse_qsl, quote
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.utils import timezone
 
+from apps.core.exceptions import BusinessException
+
+logger = logging.getLogger(__name__)
 VN_TZ = ZoneInfo('Asia/Ho_Chi_Minh')
 
 
@@ -20,11 +34,20 @@ class VNPayService:
 
     @staticmethod
     def _config(name):
-        return getattr(settings, name, '')
+        return str(getattr(settings, name, '') or '').strip()
+
+    @staticmethod
+    def vnpay_urlencode(value):
+        """Giống PHP urlencode(): space -> '+', ký tự đặc biệt -> %XX."""
+        return quote(str(value), safe='').replace('%20', '+')
 
     @staticmethod
     def _now_local():
         return timezone.now().astimezone(VN_TZ)
+
+    @staticmethod
+    def generate_txn_ref():
+        return timezone.now().strftime('%y%m%d%H%M%S') + secrets.token_hex(4)
 
     @staticmethod
     def txn_ref_from_payment_id(payment_id):
@@ -32,6 +55,7 @@ class VNPayService:
 
     @staticmethod
     def payment_id_from_txn_ref(txn_ref):
+        txn_ref = str(txn_ref or '').strip()
         if len(txn_ref) == 32:
             return (
                 f'{txn_ref[:8]}-{txn_ref[8:12]}-{txn_ref[12:16]}'
@@ -41,66 +65,133 @@ class VNPayService:
 
     @staticmethod
     def sanitize_order_info(text):
+        """VNPay: tiếng Việt không dấu, không ký tự đặc biệt."""
         text = unicodedata.normalize('NFD', text)
         text = ''.join(c for c in text if unicodedata.category(c) != 'Mn')
-        allowed = []
-        for ch in text:
-            if ch.isalnum() or ch in ' .,-_':
-                allowed.append(ch)
-        return ' '.join(''.join(allowed).split())[:255] or 'Thanh toan dat phong'
+        cleaned = ''.join(c for c in text if c.isalnum())
+        return cleaned[:100] or 'Thanhtoandatphong'
 
     @staticmethod
-    def _build_hash_data(params):
-        pairs = []
-        for key, val in sorted(params.items()):
-            pairs.append(f'{quote_plus(str(key))}={quote_plus(str(val))}')
-        return '&'.join(pairs)
+    def _params_for_sign(params):
+        """Chỉ tham số vnp_* có giá trị, sắp xếp A-Z (không gồm SecureHash)."""
+        items = []
+        for key, val in params.items():
+            k = str(key)
+            if not k.startswith('vnp_'):
+                continue
+            if k in ('vnp_SecureHash', 'vnp_SecureHashType'):
+                continue
+            if val is None:
+                continue
+            sval = str(val).strip()
+            if sval == '':
+                continue
+            items.append((k, sval))
+        return sorted(items, key=lambda x: x[0])
 
     @staticmethod
-    def hmac_sha512(data, secret):
+    def build_sign_data(params):
+        parts = []
+        for key, val in VNPayService._params_for_sign(params):
+            parts.append(f'{key}={VNPayService.vnpay_urlencode(val)}')
+        return '&'.join(parts)
+
+    @staticmethod
+    def hmac_sha512(sign_data, secret):
         return hmac.new(
             secret.encode('utf-8'),
-            data.encode('utf-8'),
+            sign_data.encode('utf-8'),
             hashlib.sha512,
         ).hexdigest()
 
     @staticmethod
     def create_secure_hash(params, secret):
-        return VNPayService.hmac_sha512(VNPayService._build_hash_data(params), secret)
+        return VNPayService.hmac_sha512(VNPayService.build_sign_data(params), secret)
+
+    @staticmethod
+    def _normalize_query_value(value):
+        if isinstance(value, (list, tuple)):
+            return str(value[0]) if value else ''
+        return str(value)
 
     @staticmethod
     def verify_return_params(query_params):
-        params = {k: v for k, v in query_params.items()}
+        params = {
+            k: VNPayService._normalize_query_value(v)
+            for k, v in query_params.items()
+            if str(k).startswith('vnp_')
+        }
         received_hash = params.pop('vnp_SecureHash', None)
         params.pop('vnp_SecureHashType', None)
         secret = VNPayService._config('VNPAY_HASH_SECRET')
         if not received_hash or not secret:
             return False, params
         calculated = VNPayService.create_secure_hash(params, secret)
-        return hmac.compare_digest(calculated, received_hash), params
+        return hmac.compare_digest(calculated.upper(), str(received_hash).upper()), params
+
+    @staticmethod
+    def verify_return_from_request(request):
+        return VNPayService.verify_return_params(request.GET)
 
     @staticmethod
     def get_client_ip(request):
         forwarded = request.META.get('HTTP_X_FORWARDED_FOR')
         if forwarded:
-            return forwarded.split(',')[0].strip()
-        return request.META.get('REMOTE_ADDR', '127.0.0.1')
+            ip = forwarded.split(',')[0].strip()
+        else:
+            ip = request.META.get('REMOTE_ADDR', '127.0.0.1')
+        if ':' in ip:
+            return '127.0.0.1'
+        return ip
+
+    _PLACEHOLDER_VALUES = frozenset({
+        '',
+        'your_tmn_code',
+        'your_hash_secret',
+        'changeme',
+        'change-me',
+    })
+
+    @staticmethod
+    def _is_configured(value):
+        normalized = (value or '').strip().lower()
+        return normalized and normalized not in VNPayService._PLACEHOLDER_VALUES
+
+    @staticmethod
+    def _validate_config():
+        tmn = VNPayService._config('VNPAY_TMN_CODE')
+        secret = VNPayService._config('VNPAY_HASH_SECRET')
+        return_url = VNPayService._config('VNPAY_RETURN_URL')
+        if not VNPayService._is_configured(tmn) or not VNPayService._is_configured(secret):
+            raise BusinessException(
+                'Chưa cấu hình VNPay. Điền VNPAY_TMN_CODE và VNPAY_HASH_SECRET trong .env.',
+                code='VNPAY_CONFIG',
+                status_code=503,
+            )
+        if not return_url or not return_url.startswith('http'):
+            raise BusinessException(
+                'VNPAY_RETURN_URL không hợp lệ',
+                code='VNPAY_CONFIG',
+                status_code=503,
+            )
 
     @staticmethod
     def build_payment_url(payment, booking, request=None, bank_code=None, locale='vn'):
+        VNPayService._validate_config()
         tmn_code = VNPayService._config('VNPAY_TMN_CODE')
         secret = VNPayService._config('VNPAY_HASH_SECRET')
-        pay_url = VNPayService._config('VNPAY_PAY_URL')
+        pay_url = VNPayService._config('VNPAY_PAY_URL').rstrip('?')
         return_url = VNPayService._config('VNPAY_RETURN_URL')
         ip_addr = VNPayService.get_client_ip(request) if request else '127.0.0.1'
 
-        txn_ref = VNPayService.txn_ref_from_payment_id(payment.id)
+        txn_ref = payment.transaction_ref or VNPayService.generate_txn_ref()
         amount_int = int(Decimal(payment.amount) * 100)
+        if amount_int <= 0:
+            raise BusinessException('Số tiền thanh toán phải lớn hơn 0', code='INVALID_AMOUNT')
+
         now = VNPayService._now_local()
-        create_date = now.strftime('%Y%m%d%H%M%S')
-        expire_date = (now + timedelta(minutes=15)).strftime('%Y%m%d%H%M%S')
         order_info = VNPayService.sanitize_order_info(
-            f'Thanh toan booking {booking.booking_code}',
+            f'Thanhtoan {booking.booking_code}',
         )
 
         params = {
@@ -112,18 +203,24 @@ class VNPayService:
             'vnp_TxnRef': txn_ref,
             'vnp_OrderInfo': order_info,
             'vnp_OrderType': VNPayService.ORDER_TYPE_HOTEL,
-            'vnp_Locale': locale,
+            'vnp_Locale': locale if locale in ('vn', 'en') else 'vn',
             'vnp_ReturnUrl': return_url,
             'vnp_IpAddr': ip_addr,
-            'vnp_CreateDate': create_date,
-            'vnp_ExpireDate': expire_date,
+            'vnp_CreateDate': now.strftime('%Y%m%d%H%M%S'),
+            'vnp_ExpireDate': (now + timedelta(minutes=15)).strftime('%Y%m%d%H%M%S'),
         }
         if bank_code:
-            params['vnp_BankCode'] = bank_code
+            params['vnp_BankCode'] = str(bank_code).strip()
 
-        secure_hash = VNPayService.create_secure_hash(params, secret)
-        query = urlencode(params)
-        return f'{pay_url}?{query}&vnp_SecureHash={secure_hash}'
+        sign_data = VNPayService.build_sign_data(params)
+        secure_hash = VNPayService.hmac_sha512(sign_data, secret)
+        payment_url = f'{pay_url}?{sign_data}&vnp_SecureHash={secure_hash}'
+
+        if settings.DEBUG:
+            logger.info('VNPay sign_data: %s', sign_data)
+            logger.info('VNPay hash (first 16): %s...', secure_hash[:16])
+
+        return payment_url
 
     @staticmethod
     def is_payment_success(vnp_params):

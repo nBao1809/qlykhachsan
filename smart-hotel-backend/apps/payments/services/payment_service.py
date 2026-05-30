@@ -3,13 +3,35 @@ from decimal import Decimal
 from django.db import transaction
 from django.utils import timezone
 
-from apps.bookings.models import Booking, BookingStatus
+from django.db.models import Sum
+
+from apps.bookings.models import Booking, BookingPaymentStatus, BookingStatus
 from apps.core.exceptions import BusinessException
 from apps.payments.models import Invoice, Payment, PaymentMethod, PaymentStatus, Transaction
 from apps.payments.services.vnpay_service import VNPayService
 
 
 class PaymentService:
+    @staticmethod
+    def sync_booking_payment(booking):
+        paid = (
+            Payment.objects.filter(
+                booking_id=booking.id,
+                status=PaymentStatus.COMPLETED,
+                is_active=True,
+            ).aggregate(total=Sum('amount'))['total']
+            or Decimal('0')
+        )
+        booking.paid_amount = paid
+        if paid <= 0:
+            booking.payment_status = BookingPaymentStatus.UNPAID
+        elif paid >= booking.total_amount:
+            booking.payment_status = BookingPaymentStatus.PAID
+        else:
+            booking.payment_status = BookingPaymentStatus.PARTIAL
+        booking.save(update_fields=['paid_amount', 'payment_status', 'updated_at'])
+        return booking
+
     @staticmethod
     def _generate_invoice_number():
         prefix = timezone.now().strftime('INV-%Y')
@@ -50,18 +72,19 @@ class PaymentService:
             if booking.status == BookingStatus.PENDING:
                 from apps.bookings.services.booking_service import BookingService
                 BookingService.transition(booking, BookingStatus.CONFIRMED, user, 'Paid cash')
+            PaymentService.sync_booking_payment(booking)
             try:
                 from apps.notifications.services.notification_service import NotificationService
                 NotificationService.payment_received(payment)
             except Exception:
                 pass
         elif method == PaymentMethod.VNPAY:
-            payment.save()
-            payment.transaction_ref = VNPayService.txn_ref_from_payment_id(payment.id)
+            payment.transaction_ref = VNPayService.generate_txn_ref()
+            payment.save(update_fields=['transaction_ref', 'updated_at'])
             payment.payment_url = VNPayService.build_payment_url(
                 payment, booking, request=request, bank_code=bank_code, locale=locale,
             )
-            payment.save(update_fields=['transaction_ref', 'payment_url', 'updated_at'])
+            payment.save(update_fields=['payment_url', 'updated_at'])
         elif method in (PaymentMethod.MOMO, PaymentMethod.CARD, PaymentMethod.BANK_TRANSFER):
             ref = PaymentService._generate_transaction_ref()
             payment.transaction_ref = ref
@@ -74,6 +97,10 @@ class PaymentService:
 
     @staticmethod
     def _find_payment_by_vnp_txn_ref(txn_ref):
+        txn_ref = str(txn_ref or '').strip()
+        payment = Payment.objects.select_related('booking').filter(transaction_ref=txn_ref).first()
+        if payment:
+            return payment
         payment_id = VNPayService.payment_id_from_txn_ref(txn_ref)
         return Payment.objects.select_related('booking').filter(pk=payment_id).first()
 
@@ -94,6 +121,7 @@ class PaymentService:
         if booking.status == BookingStatus.PENDING:
             from apps.bookings.services.booking_service import BookingService
             BookingService.transition(booking, BookingStatus.CONFIRMED, None, 'VNPay payment completed')
+        PaymentService.sync_booking_payment(booking)
         try:
             from apps.notifications.services.notification_service import NotificationService
             NotificationService.payment_received(payment)
@@ -168,6 +196,7 @@ class PaymentService:
         if booking.status == BookingStatus.PENDING:
             from apps.bookings.services.booking_service import BookingService
             BookingService.transition(booking, BookingStatus.CONFIRMED, None, 'Payment completed')
+        PaymentService.sync_booking_payment(booking)
         try:
             from apps.notifications.services.notification_service import NotificationService
             NotificationService.payment_received(payment)
@@ -193,6 +222,7 @@ class PaymentService:
             amount=amount,
             note=reason or 'Refund',
         )
+        PaymentService.sync_booking_payment(payment.booking)
         return payment
 
     @staticmethod

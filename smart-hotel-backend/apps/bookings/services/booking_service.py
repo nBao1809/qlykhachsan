@@ -115,10 +115,25 @@ class BookingService:
 
     @staticmethod
     @transaction.atomic
-    def create_walk_in(staff, customer_id, check_in, check_out, adults, children, room_ids, special_request='', status=None):
-        customer = User.objects.filter(pk=customer_id, role=UserRole.CUSTOMER, is_active=True).first()
-        if not customer:
-            raise BusinessException('Khách hàng không tồn tại', code='NOT_FOUND', status_code=404)
+    def create_walk_in(
+        staff,
+        check_in,
+        check_out,
+        adults,
+        children,
+        room_ids,
+        customer_id=None,
+        guest_data=None,
+        special_request='',
+        status=None,
+    ):
+        if guest_data:
+            from apps.accounts.services.guest_service import GuestService
+            customer = GuestService.create_walk_in_guest(**guest_data)
+        else:
+            customer = User.objects.filter(pk=customer_id, role=UserRole.CUSTOMER, is_active=True).first()
+            if not customer:
+                raise BusinessException('Khách hàng không tồn tại', code='NOT_FOUND', status_code=404)
 
         nights = BookingService._nights(check_in, check_out)
         if nights < 1:

@@ -20,30 +20,40 @@ class BookingRoomSerializer(serializers.ModelSerializer):
 class BookingListSerializer(serializers.ModelSerializer):
     customer_name = serializers.CharField(source='customer.full_name', read_only=True)
     customer_email = serializers.CharField(source='customer.email', read_only=True)
+    remaining_balance = serializers.SerializerMethodField()
 
     class Meta:
         model = Booking
         fields = (
             'id', 'booking_code', 'status', 'customer_name', 'customer_email',
-            'check_in_date', 'check_out_date', 'total_amount', 'created_at',
+            'check_in_date', 'check_out_date', 'total_amount', 'paid_amount',
+            'payment_status', 'remaining_balance', 'created_at',
         )
+
+    def get_remaining_balance(self, obj):
+        return max(obj.total_amount - obj.paid_amount, 0)
 
 
 class BookingDetailSerializer(serializers.ModelSerializer):
     customer = UserSerializer(read_only=True)
     rooms = BookingRoomSerializer(source='booking_rooms', many=True, read_only=True)
     nights = serializers.SerializerMethodField()
+    remaining_balance = serializers.SerializerMethodField()
 
     class Meta:
         model = Booking
         fields = (
             'id', 'booking_code', 'status', 'customer', 'check_in_date', 'check_out_date',
-            'adults', 'children', 'nights', 'rooms', 'total_amount', 'special_request',
+            'adults', 'children', 'nights', 'rooms', 'total_amount', 'paid_amount',
+            'payment_status', 'remaining_balance', 'special_request',
             'checked_in_at', 'checked_out_at', 'cancelled_at', 'cancel_reason', 'created_at',
         )
 
     def get_nights(self, obj):
         return (obj.check_out_date - obj.check_in_date).days
+
+    def get_remaining_balance(self, obj):
+        return max(obj.total_amount - obj.paid_amount, 0)
 
 
 class BookingCreateSerializer(serializers.Serializer):
@@ -58,8 +68,18 @@ class BookingCreateSerializer(serializers.Serializer):
     special_request = serializers.CharField(required=False, allow_blank=True, default='')
 
 
+class WalkInGuestSerializer(serializers.Serializer):
+    full_name = serializers.CharField(max_length=255)
+    national_id = serializers.CharField(max_length=50)
+    phone = serializers.CharField(required=False, allow_blank=True, default='')
+    email = serializers.EmailField(required=False, allow_blank=True, default='')
+    address = serializers.CharField(required=False, allow_blank=True, default='')
+    notes = serializers.CharField(required=False, allow_blank=True, default='')
+
+
 class BookingWalkInSerializer(serializers.Serializer):
-    customer_id = serializers.UUIDField()
+    customer_id = serializers.UUIDField(required=False, allow_null=True)
+    guest = WalkInGuestSerializer(required=False)
     check_in_date = serializers.DateField()
     check_out_date = serializers.DateField()
     adults = serializers.IntegerField(default=1, min_value=1)
@@ -70,6 +90,15 @@ class BookingWalkInSerializer(serializers.Serializer):
         choices=[BookingStatus.CONFIRMED, BookingStatus.PENDING],
         required=False,
     )
+
+    def validate(self, data):
+        customer_id = data.get('customer_id')
+        guest = data.get('guest')
+        if customer_id and guest:
+            raise serializers.ValidationError('Chỉ dùng customer_id hoặc thông tin khách walk-in')
+        if not customer_id and not guest:
+            raise serializers.ValidationError('Cần customer_id hoặc thông tin khách walk-in')
+        return data
 
 
 class BookingCancelSerializer(serializers.Serializer):

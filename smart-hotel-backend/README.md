@@ -46,6 +46,8 @@ python manage.py seed_demo
 python manage.py runserver
 ```
 
+Môi trường **development** dùng **SQLite** (`db.sqlite3`) — không cần PostgreSQL. Production cấu hình `DATABASE_URL` PostgreSQL trên `.env`.
+
 Tài khoản demo (sau `seed_demo`):
 
 | Email | Password | Role |
@@ -63,8 +65,10 @@ Swagger: http://localhost:8000/api/docs/
 ## VNPay (sandbox)
 
 1. Copy `.env.example` → `.env`, điền `VNPAY_TMN_CODE`, `VNPAY_HASH_SECRET` (từ Merchant VNPay TEST).
-2. `VNPAY_RETURN_URL` / `VNPAY_IPN_URL` trỏ về backend (`BACKEND_BASE_URL` + `/api/v1/payments/vnpay/...`).
-3. Đăng ký **IPN URL** trên [Merchant Admin sandbox](https://sandbox.vnpayment.vn/merchantv2/) (IPN cần host public — dùng ngrok khi dev local).
+2. `VNPAY_RETURN_URL` = URL frontend (VD `http://localhost:5173/payments/vnpay/return`) — **phải khớp 100%** URL đăng ký trên Merchant Admin.
+3. `VNPAY_IPN_URL` = backend (`http://127.0.0.1:8000/api/v1/payments/vnpay/ipn/` hoặc ngrok khi dev).
+4. Trên [Merchant Admin sandbox](https://sandbox.vnpayment.vn/merchantv2/) → **Cấu hình**: đăng ký Return URL và IPN URL giống `.env`.
+5. Lỗi **mã 03** (*Dữ liệu không đúng định dạng*): thường do URL/chữ ký sai hoặc Return URL chưa đăng ký — xem [tài liệu VNPay](https://sandbox.vnpayment.vn/apis/docs/thanh-toan-pay/pay.html).
 4. `POST /api/v1/payments/` với `method: "vnpay"` → mở `payment_url` trong trình duyệt.
 5. Thẻ test NCB: `9704198526191432198`, OTP `123456` (theo tài liệu VNPay).
 

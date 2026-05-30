@@ -16,7 +16,7 @@ import { Tabs } from '../../components/ui/Tabs'
 import { useAuth } from '../../contexts/AuthContext'
 import { getErrorMessage } from '../../hooks/useAsync'
 import { formatDateTime, formatMoney } from '../../utils/format'
-import { PAYMENT_METHOD, PAYMENT_STATUS } from '../../utils/status'
+import { BOOKING_STATUS, PAYMENT_METHOD, PAYMENT_STATUS } from '../../utils/status'
 import { hasRole } from '../../utils/roles'
 
 export function PaymentsPage() {
@@ -61,12 +61,31 @@ export function PaymentsPage() {
   }, [load])
 
   useEffect(() => {
-    if (createOpen) {
-      fetchBookings({ page_size: 100, status: 'confirmed' })
-        .then((r) => setBookings(r.items))
-        .catch(() => setBookings([]))
-    }
+    if (!createOpen) return
+    fetchBookings({
+      page_size: 100,
+      status__in: 'pending,confirmed,checked_in',
+    })
+      .then((r) => {
+        const payable = (r.items || []).filter((b) =>
+          ['pending', 'confirmed', 'checked_in'].includes(b.status),
+        )
+        setBookings(payable)
+      })
+      .catch(() => setBookings([]))
   }, [createOpen])
+
+  function selectBooking(bookingId) {
+    const booking = bookings.find((b) => b.id === bookingId)
+    const remaining = booking
+      ? (booking.remaining_balance ?? Math.max(Number(booking.total_amount || 0) - Number(booking.paid_amount || 0), 0))
+      : ''
+    setForm((prev) => ({
+      ...prev,
+      booking_id: bookingId,
+      amount: remaining !== '' ? String(remaining) : prev.amount,
+    }))
+  }
 
   async function handleCreate(e) {
     e.preventDefault()
@@ -162,18 +181,32 @@ export function PaymentsPage() {
 
       <Modal open={createOpen} onClose={() => setCreateOpen(false)} title="Tạo thanh toán">
         <form className="space-y-4" onSubmit={handleCreate}>
-          <Select label="Booking" value={form.booking_id} onChange={(e) => setForm({ ...form, booking_id: e.target.value })} required>
+          <Select
+            label="Booking"
+            value={form.booking_id}
+            onChange={(e) => selectBooking(e.target.value)}
+            required
+          >
             <option value="">Chọn booking</option>
-            {bookings.map((b) => (
-              <option key={b.id} value={b.id}>{b.booking_code} — {b.customer_name} ({formatMoney(b.total_amount)})</option>
-            ))}
+            {bookings.map((b) => {
+              const remaining = b.remaining_balance ?? Math.max(Number(b.total_amount || 0) - Number(b.paid_amount || 0), 0)
+              const statusLabel = BOOKING_STATUS[b.status]?.label || b.status
+              return (
+                <option key={b.id} value={b.id}>
+                  {b.booking_code} — {b.customer_name} · {statusLabel} · còn {formatMoney(remaining)}
+                </option>
+              )
+            })}
           </Select>
+          {!bookings.length && (
+            <p className="text-sm text-amber-700">
+              Chưa có booking nào có thể thanh toán. Tạo walk-in hoặc đặt phòng ở mục Đặt phòng trước.
+            </p>
+          )}
           <Input label="Số tiền" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} required />
           <Select label="Phương thức" value={form.method} onChange={(e) => setForm({ ...form, method: e.target.value })}>
             <option value="cash">Tiền mặt</option>
             <option value="vnpay">VNPay</option>
-            <option value="card">Thẻ</option>
-            <option value="bank_transfer">Chuyển khoản</option>
           </Select>
           <div className="flex justify-end gap-3">
             <Button type="button" variant="secondary" onClick={() => setCreateOpen(false)}>Hủy</Button>

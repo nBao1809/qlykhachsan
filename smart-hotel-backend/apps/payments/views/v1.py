@@ -1,4 +1,6 @@
-from django.http import JsonResponse
+from django.conf import settings
+from django.http import HttpResponseRedirect, JsonResponse
+from urllib.parse import urlencode
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiExample, OpenApiParameter, extend_schema, extend_schema_view
 from rest_framework import status
@@ -119,23 +121,27 @@ class VNPayIPNView(APIView):
 )
 class VNPayReturnView(APIView):
     permission_classes = [AllowAny]
+    authentication_classes = []
 
     def get(self, request):
-        valid, params = VNPayService.verify_return_params(request.GET)
+        frontend = settings.FRONTEND_URL
+        valid, params = VNPayService.verify_return_from_request(request)
         if not valid:
-            return Response(
-                {'success': False, 'vnp_response_code': '97', 'message': 'Invalid Checksum'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        payment, vnp_params = PaymentService.process_vnpay_return(params)
-        payload = {
-            'payment': PaymentSerializer(payment).data,
-            'vnp_response_code': str(vnp_params.get('vnp_ResponseCode', '')),
-            'vnp_transaction_status': str(vnp_params.get('vnp_TransactionStatus', '')),
-            'vnp_transaction_no': str(vnp_params.get('vnp_TransactionNo', '')),
-            'success': VNPayService.is_payment_success(vnp_params),
-        }
-        return Response(payload)
+            qs = urlencode({'success': '0', 'error': 'checksum'})
+            return HttpResponseRedirect(f'{frontend}/payments/vnpay/return?{qs}')
+
+        try:
+            payment, vnp_params = PaymentService.process_vnpay_return(params)
+            success = VNPayService.is_payment_success(vnp_params)
+            qs = urlencode({
+                'success': '1' if success else '0',
+                'booking_id': str(payment.booking_id),
+                'payment_status': payment.booking.payment_status,
+            })
+            return HttpResponseRedirect(f'{frontend}/payments/vnpay/return?{qs}')
+        except Exception:
+            qs = urlencode({'success': '0', 'error': 'processing'})
+            return HttpResponseRedirect(f'{frontend}/payments/vnpay/return?{qs}')
 
 
 @extend_schema_view(

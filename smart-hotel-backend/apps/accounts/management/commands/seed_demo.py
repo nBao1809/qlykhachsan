@@ -8,6 +8,43 @@ from apps.services.models import Service, ServiceCategory
 class Command(BaseCommand):
     help = 'Seed demo data'
 
+    def _seed_services(self):
+        categories = [
+            ('spa', 'Spa'),
+            ('restaurant', 'Nhà hàng'),
+            ('transport', 'Đưa đón'),
+            ('internal', 'Nội bộ'),
+        ]
+        cat_by_slug = {}
+        for slug, name in categories:
+            cat, _ = ServiceCategory.objects.update_or_create(
+                slug=slug,
+                defaults={'name': name, 'is_active': True},
+            )
+            cat_by_slug[slug] = cat
+
+        services = [
+            ('spa', 'Spa 60 phút', 'Massage toàn thân', '800000.00', 'per_person', False),
+            ('restaurant', 'Buffet sáng', 'Buffet sáng tại nhà hàng', '350000.00', 'per_person', False),
+            ('transport', 'Đưa đón sân bay', 'Xe đón/tiễn sân bay', '500000.00', 'per_trip', False),
+            ('internal', 'Tiền cọc', 'Thu tiền đặt cọc phòng', '1000000.00', 'per_booking', True),
+            ('internal', 'Minibar', 'Tiêu thụ minibar trong phòng', '0.00', 'per_item', True),
+            ('internal', 'Bồi thường hư hỏng', 'Phí hư hỏng tài sản khách sạn', '0.00', 'per_item', True),
+        ]
+        for cat_slug, name, desc, price, unit, staff_only in services:
+            Service.objects.update_or_create(
+                category=cat_by_slug[cat_slug],
+                name=name,
+                defaults={
+                    'description': desc,
+                    'price': price,
+                    'unit': unit,
+                    'is_staff_only': staff_only,
+                    'is_active': True,
+                },
+            )
+        self.stdout.write(self.style.SUCCESS('Dịch vụ & danh mục (tiếng Việt) đã cập nhật'))
+
     def handle(self, *args, **options):
         if not User.objects.filter(email='admin@hotel.com').exists():
             User.objects.create_superuser(
@@ -77,25 +114,6 @@ class Command(BaseCommand):
             Room.objects.create(room_number='201', floor=2, room_type=rt, status='available')
             self.stdout.write(self.style.SUCCESS('Rooms seeded'))
 
-        if not ServiceCategory.objects.exists():
-            spa, _ = ServiceCategory.objects.get_or_create(name='Spa', slug='spa')
-            restaurant, _ = ServiceCategory.objects.get_or_create(name='Nha hang', slug='restaurant')
-            transport, _ = ServiceCategory.objects.get_or_create(name='Dua don', slug='transport')
-            Service.objects.get_or_create(
-                category=spa,
-                name='Spa 60 phut',
-                defaults={'description': 'Massage toan than', 'price': '800000.00', 'unit': 'per_person'},
-            )
-            Service.objects.get_or_create(
-                category=restaurant,
-                name='Buffet sang',
-                defaults={'description': 'Buffet breakfast', 'price': '350000.00', 'unit': 'per_person'},
-            )
-            Service.objects.get_or_create(
-                category=transport,
-                name='Dua don san bay',
-                defaults={'description': 'Airport pickup', 'price': '500000.00', 'unit': 'per_trip'},
-            )
-            self.stdout.write(self.style.SUCCESS('Services seeded'))
+        self._seed_services()
 
         self.stdout.write(self.style.SUCCESS('Seed completed. Password: Admin@123'))

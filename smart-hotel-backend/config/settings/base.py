@@ -179,8 +179,9 @@ SPECTACULAR_SETTINGS = {
 }
 
 BACKEND_BASE_URL = env('BACKEND_BASE_URL', default='http://127.0.0.1:8000')
-VNPAY_TMN_CODE = env('VNPAY_TMN_CODE', default='')
-VNPAY_HASH_SECRET = env('VNPAY_HASH_SECRET', default='')
+VNPAY_TMN_CODE = env('VNPAY_TMN_CODE', default='').strip()
+VNPAY_HASH_SECRET = env('VNPAY_HASH_SECRET', default='').strip()
+FRONTEND_URL = env('FRONTEND_URL', default='http://localhost:5173').strip().rstrip('/')
 VNPAY_PAY_URL = env(
     'VNPAY_PAY_URL',
     default='https://sandbox.vnpayment.vn/paymentv2/vpcpay.html',

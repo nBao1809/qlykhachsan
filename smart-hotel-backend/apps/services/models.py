@@ -29,6 +29,10 @@ class Service(BaseModel):
     description = models.TextField(blank=True, default='')
     price = models.DecimalField(max_digits=12, decimal_places=2)
     unit = models.CharField(max_length=50, default='per_person')
+    is_staff_only = models.BooleanField(
+        default=False,
+        help_text='Chỉ nhân viên thấy (tiền cọc, minibar, hư hỏng, …)',
+    )
 
     class Meta:
         db_table = 'hotel_service'
@@ -51,7 +55,8 @@ class ServiceOrder(BaseModel):
 
 class ServiceOrderItem(BaseModel):
     order = models.ForeignKey(ServiceOrder, on_delete=models.CASCADE, related_name='items')
-    service = models.ForeignKey(Service, on_delete=models.PROTECT)
+    service = models.ForeignKey(Service, on_delete=models.PROTECT, null=True, blank=True)
+    description = models.CharField(max_length=255, blank=True, default='')
     quantity = models.PositiveIntegerField(default=1)
     unit_price = models.DecimalField(max_digits=12, decimal_places=2)
     subtotal = models.DecimalField(max_digits=14, decimal_places=2)
